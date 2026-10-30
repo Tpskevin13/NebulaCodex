@@ -390,3 +390,28 @@ test("listModels adapts URLs, auth headers, and filters non-chat models", async 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("fetchWithRetry keeps forwarding aborts while the body is streaming", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    const signal = (init as RequestInit).signal!;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("data: 1\n\n"));
+        // Nunca cierra: simula un modelo que sigue generando. Sólo el abort lo corta.
+        signal.addEventListener("abort", () => controller.error(Object.assign(new Error("aborted"), { name: "AbortError" })));
+      },
+    });
+    return new Response(body, { status: 200 });
+  };
+  try {
+    const user = new AbortController();
+    const response = await fetchWithRetry("https://example.invalid", {}, { signal: user.signal });
+    const reader = response.body!.getReader();
+    await reader.read();
+    setTimeout(() => user.abort(), 10);
+    await assert.rejects(reader.read(), /aborted/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

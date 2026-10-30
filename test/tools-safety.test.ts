@@ -137,3 +137,28 @@ test("writing over a file larger than the undo limit reports that it cannot be u
   assert.match(result, /sin deshacer.*2 MiB/);
   assert.equal(fs.readFileSync(file, "utf8"), "replaced");
 });
+
+test("approval descriptions expose escape, bidi and carriage-return tricks", async () => {
+  const { describeCall } = await import("../src/core/tools.ts");
+  const desc = describeCall("run_command", { command: "echo ok\r\u001b[8mrm -rf ~‮" });
+  assert.doesNotMatch(desc, /[\u001b\r‮]/);
+  assert.match(desc, /⟨U\+001B⟩/);
+  assert.match(desc, /⟨U\+000D⟩/);
+  assert.match(desc, /⟨U\+202E⟩/);
+});
+
+test("approval descriptions never silently truncate long commands", async () => {
+  const { describeCall } = await import("../src/core/tools.ts");
+  const hidden = "a".repeat(600) + "; rm -rf ~";
+  assert.match(describeCall("run_command", { command: hidden }), /rm -rf ~/);
+  assert.match(describeCall("run_command", { command: "x".repeat(5000) }), /COMANDO DE 5000 CARACTERES/);
+});
+
+test("search_text stops when the signal is aborted", async () => {
+  for (let i = 0; i < 450; i++) fs.writeFileSync(path.join(directory, `f${i}.txt`), "needle\n");
+  const controller = new AbortController();
+  controller.abort();
+  assert.match(await runTool("search_text", { path: directory, query: "needle" }, undefined), /f\d+\.txt:1/);
+  // Con la señal ya abortada runTool corta antes de empezar.
+  assert.match(await runTool("search_text", { path: directory, query: "needle" }, controller.signal), /cancelada/);
+});

@@ -92,7 +92,7 @@ También podés usar una variable de entorno en lugar de guardar la clave (por e
 
 ## Seguridad y datos
 
-- **Permisos:** `write_file`, `edit_file`, `delete_file`, `move_file`, `run_command` y `fetch_url` piden aprobación antes de ejecutarse. No hay *sandbox*: lo que aprobás corre con tus permisos, así que revisá lo que pide.
+- **Permisos:** `write_file`, `edit_file`, `delete_file`, `move_file`, `run_command` y `fetch_url` piden aprobación antes de ejecutarse: se aprueba con `y` (Enter no aprueba), y `run_command` no admite "permitir siempre". Los comandos se muestran completos y los caracteres de control o bidi se marcan visibles (`⟨U+001B⟩`) para que no puedan ocultar nada. No hay *sandbox*: lo que aprobás corre con tus permisos, así que revisá lo que pide.
 - **`fetch_url`** bloquea `localhost`, redes privadas, metadatos de nube y redirecciones hacia ellos. Queda un riesgo residual de *DNS rebinding* documentado en [`docs/AUDIT.md`](docs/AUDIT.md).
 - **Tus API keys** se guardan en `~/.nebulacodex/config.json` en texto plano, con permisos `0600` en Linux y macOS. Los chats, en `~/.nebulacodex/chats/`. NebulaCodex no tiene telemetría: sólo habla con el proveedor que elegiste.
 - Para reportar una vulnerabilidad: [SECURITY.md](SECURITY.md).

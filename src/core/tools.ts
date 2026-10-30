@@ -125,32 +125,56 @@ export const TOOLS: ToolDef[] = [
 /** Herramientas que modifican cosas y piden permiso antes de correr. */
 export const NEEDS_APPROVAL = new Set(["write_file", "edit_file", "delete_file", "move_file", "fetch_url", "run_command"]);
 
+/**
+ * Hace visibles los caracteres que podrían falsear lo que el usuario aprueba: secuencias ANSI (ocultar
+ * texto, mover el cursor), retornos de carro que reescriben la línea y marcas bidi/de ancho cero que
+ * reordenan o esconden partes de un comando ("Trojan Source"). Se marcan en vez de borrarse para que
+ * el usuario note que el modelo mandó algo raro.
+ */
+const DECEPTIVE_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f​-‏‪-‮⁠-⁩﻿]/g;
+export function visibleText(value: string): string {
+  return value.replace(DECEPTIVE_CHARS, (ch) => `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);
+}
+
+/** Largo máximo de un comando en la ventana de aprobación; más allá se avisa en vez de cortar en silencio. */
+const APPROVAL_COMMAND_LIMIT = 4000;
+
 export function describeCall(name: string, args: Record<string, any>): string {
-  const preview = (value: unknown, limit = 240) =>
-    typeof value === "string"
-      ? value.replace(/\r?\n/g, " ↵ ").slice(0, limit) + (value.length > limit ? "…" : "")
-      : "";
+  const text = (value: unknown) => visibleText(typeof value === "string" ? value : String(value ?? ""));
+  const preview = (value: unknown, limit = 240) => {
+    if (typeof value !== "string") return "";
+    const clean = text(value).replace(/\r?\n/g, " ↵ ");
+    return clean.length > limit ? `${clean.slice(0, limit)}… (+${clean.length - limit} caracteres)` : clean;
+  };
   switch (name) {
     case "list_dir":
-      return args.path || ".";
+      return text(args.path || ".");
     case "search_text":
     case "find_files":
-      return `${args.query ?? ""} · ${args.path || "."}`;
+      return `${text(args.query ?? "")} · ${text(args.path || ".")}`;
     case "read_file":
     case "delete_file":
-      return String(args.path ?? "");
+      return text(args.path);
     case "move_file":
-      return `${String(args.from ?? "")} → ${String(args.to ?? "")}`;
+      return `${text(args.from)} → ${text(args.to)}`;
     case "fetch_url":
-      return preview(args.url, 300);
-    case "write_file":
-      return `${String(args.path ?? "")} · ${preview(args.content)}`;
+      return preview(args.url, 1000);
+    case "write_file": {
+      const content = typeof args.content === "string" ? args.content : "";
+      const lines = content ? content.split("\n").length : 0;
+      return `${text(args.path)} · ${content.length} caracteres, ${lines} líneas · ${preview(content)}`;
+    }
     case "edit_file":
-      return `${String(args.path ?? "")} · reemplazar “${preview(args.old, 100)}” por “${preview(args.new, 100)}”`;
-    case "run_command":
-      return preview(args.command, 500);
+      return `${text(args.path)} · reemplazar “${preview(args.old, 300)}” por “${preview(args.new, 300)}”`;
+    case "run_command": {
+      // El comando se muestra completo: antes se cortaba a 500 caracteres y lo que venía después
+      // (p. ej. `; rm -rf ~`) se ejecutaba sin que el usuario lo viera.
+      const command = typeof args.command === "string" ? text(args.command) : "";
+      if (command.length <= APPROVAL_COMMAND_LIMIT) return command;
+      return `⚠ COMANDO DE ${command.length} CARACTERES: se muestran los primeros ${APPROVAL_COMMAND_LIMIT}. Rechazalo si no podés revisarlo entero.\n${command.slice(0, APPROVAL_COMMAND_LIMIT)}`;
+    }
     default:
-      return JSON.stringify(args);
+      return text(JSON.stringify(args));
   }
 }
 
@@ -180,11 +204,22 @@ function positiveLimit(value: unknown): number {
   return Math.min(value as number, MAX_MATCHES);
 }
 
-function walkFiles(start: string, visit: (file: string, isDirectory: boolean) => boolean): boolean {
+/** Cada cuántos elementos se cede el event loop para que la UI siga respondiendo y Esc pueda cancelar. */
+const WALK_YIELD_EVERY = 200;
+
+/**
+ * Recorre el árbol de forma asíncrona. Antes era síncrono: buscar en una carpeta grande (hasta 128 MiB)
+ * congelaba la interfaz y Esc no tenía efecto hasta que terminaba.
+ */
+async function walkFiles(
+  start: string,
+  visit: (file: string, isDirectory: boolean) => Promise<boolean> | boolean,
+  signal?: AbortSignal,
+): Promise<boolean> {
   let scannedEntries = 0;
-  const root = fs.statSync(start);
+  const root = await fs.promises.stat(start);
   if (root.isFile()) {
-    visit(start, false);
+    await visit(start, false);
     return false;
   }
   if (!root.isDirectory()) return false;
@@ -195,28 +230,32 @@ function walkFiles(start: string, visit: (file: string, isDirectory: boolean) =>
     const dir = pending.pop()!;
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       continue;
     }
     for (const entry of entries) {
       scannedEntries++;
       if (scannedEntries > MAX_SCANNED_ENTRIES) return true;
+      if (scannedEntries % WALK_YIELD_EVERY === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (signal?.aborted) throw new Error("búsqueda cancelada.");
+      }
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue;
-        if (visit(fullPath, true)) return false;
+        if (await visit(fullPath, true)) return false;
         pending.push(fullPath);
       } else if (entry.isFile()) {
-        if (visit(fullPath, false)) return false;
+        if (await visit(fullPath, false)) return false;
       }
     }
   }
   return false;
 }
 
-function searchText(args: Record<string, any>): string {
+async function searchText(args: Record<string, any>, signal?: AbortSignal): Promise<string> {
   if (typeof args.query !== "string" || !args.query.trim()) {
     return "Error: 'query' es obligatorio y debe ser texto no vacío.";
   }
@@ -249,10 +288,10 @@ function searchText(args: Record<string, any>): string {
   let skippedBinary = 0;
   let totalBytes = 0;
   let byteLimitReached = false;
-  const scanLimitReached = walkFiles(start, (file, isDirectory) => {
+  const scanLimitReached = await walkFiles(start, async (file, isDirectory) => {
     if (isDirectory) return false;
     try {
-      const stat = fs.statSync(file);
+      const stat = await fs.promises.stat(file);
       if (stat.size > MAX_FILE_BYTES) {
         skippedLarge++;
         return false;
@@ -262,7 +301,7 @@ function searchText(args: Record<string, any>): string {
         return true;
       }
       totalBytes += stat.size;
-      const bytes = fs.readFileSync(file);
+      const bytes = await fs.promises.readFile(file);
       if (bytes.includes(0)) {
         skippedBinary++;
         return false;
@@ -285,7 +324,7 @@ function searchText(args: Record<string, any>): string {
       // Ignore unreadable files and continue searching the rest of the tree.
     }
     return false;
-  });
+  }, signal);
 
   let result = matches.length ? matches.join("\n") : "Sin coincidencias.";
   if (matches.length >= limit) result += `\n… límite de ${limit} coincidencias alcanzado.`;
@@ -296,7 +335,7 @@ function searchText(args: Record<string, any>): string {
   return clip(result);
 }
 
-function findFiles(args: Record<string, any>): string {
+async function findFiles(args: Record<string, any>, signal?: AbortSignal): Promise<string> {
   if (typeof args.query !== "string" || !args.query.trim()) {
     return "Error: 'query' es obligatorio y debe ser texto no vacío.";
   }
@@ -309,11 +348,11 @@ function findFiles(args: Record<string, any>): string {
   const start = path.resolve(args.path || ".");
   const query = args.query.toLocaleLowerCase();
   const matches: string[] = [];
-  const scanLimitReached = walkFiles(start, (fullPath, isDirectory) => {
+  const scanLimitReached = await walkFiles(start, (fullPath, isDirectory) => {
     if (!path.basename(fullPath).toLocaleLowerCase().includes(query)) return false;
     matches.push(`${path.relative(start, fullPath) || path.basename(fullPath)}${isDirectory ? "/" : ""}`);
     return matches.length >= limit;
-  });
+  }, signal);
   let result = matches.length ? matches.join("\n") : "Sin coincidencias.";
   if (matches.length >= limit) result += `\n… límite de ${limit} resultados alcanzado.`;
   if (scanLimitReached) result += `\nBúsqueda limitada a ${MAX_SCANNED_ENTRIES.toLocaleString()} elementos.`;
@@ -795,16 +834,19 @@ export async function runTool(
         if (offset > 0 && offset >= text.length) {
           return `Error: 'offset' (${offset}) supera el largo del archivo (${text.length} caracteres).`;
         }
-        const end = offset + MAX_OUT;
+        let end = offset + MAX_OUT;
+        // No partir un emoji u otro carácter fuera del BMP: quedaría un sustituto suelto (U+FFFD) en ambas páginas.
+        const lastCode = text.charCodeAt(end - 1);
+        if (end < text.length && lastCode >= 0xd800 && lastCode <= 0xdbff) end--;
         return (
           text.slice(offset, end) +
           (end < text.length ? `\n… (siguen ${text.length - end} caracteres; usá offset=${end} para continuar)` : "")
         );
       }
       case "search_text":
-        return searchText(args);
+        return await searchText(args, signal);
       case "find_files":
-        return findFiles(args);
+        return await findFiles(args, signal);
       case "write_file": {
         if (typeof args.path !== "string" || !args.path.trim()) {
           return "Error: 'path' es obligatorio y debe ser texto.";

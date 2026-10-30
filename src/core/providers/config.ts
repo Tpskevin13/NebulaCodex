@@ -143,7 +143,8 @@ export function loadConfig(file: string = CONFIG_FILE): Config {
 
 export function saveConfig(cfg: Config, file: string = CONFIG_FILE) {
   const directory = path.dirname(file);
-  fs.mkdirSync(directory, { recursive: true });
+  // 0700 como la carpeta de chats: el archivo ya es 0600, pero así tampoco se listan los temporales ni las copias.
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const tempFile = path.join(directory, `.config-${process.pid}-${randomUUID()}.tmp`);
   try {
     fs.writeFileSync(tempFile, JSON.stringify(cfg, null, 2), { encoding: "utf8", flag: "wx", mode: 0o600 });

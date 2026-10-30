@@ -1,6 +1,6 @@
 {
   "name": "nebulacodex",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Agente de código libre para la terminal. Usa Anthropic, NVIDIA, Ollama, Gemini, Groq y más.",
   "keywords": [
     "ai",

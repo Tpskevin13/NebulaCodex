@@ -127,6 +127,7 @@ export async function fetchWithRetry(
     try {
       response = await fetch(input, { ...init, signal: controller.signal });
     } catch (error) {
+      signal?.removeEventListener("abort", forwardAbort);
       if (signal?.aborted) throw abortError(signal);
       if (timedOut) {
         if (attempt < attempts - 1) {
@@ -142,10 +143,13 @@ export async function fetchWithRetry(
       throw error instanceof Error ? error : new Error(String(error));
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", forwardAbort);
     }
 
+    // El cuerpo en streaming se lee con `controller.signal`: si se quitara el reenvío al recibir las
+    // cabeceras, Esc dejaría de cortar la generación y el stream seguiría hasta terminar (y cobrando tokens).
+    // El listener es `once` y la señal es por ejecución, así que no se acumula.
     if (response.ok) return response;
+    signal?.removeEventListener("abort", forwardAbort);
 
     const body = await readTextLimited(response, 4096).catch(() => ({ text: "", truncated: false }));
     if (RETRYABLE_STATUS.has(response.status) && attempt < attempts - 1) {

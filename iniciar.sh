@@ -36,7 +36,12 @@ elif [ -f package-lock.json ] && [ -f node_modules/.package-lock.json ] && [ pac
 fi
 if (( needs_install )); then
   echo "Instalando dependencias..."
-  npm install --no-audit --no-fund --loglevel=error
+  # `npm ci` respeta el lockfile al pie de la letra; `npm install` podía actualizarlo.
+  if [ -f package-lock.json ]; then
+    npm ci --no-audit --no-fund --loglevel=error
+  else
+    npm install --no-audit --no-fund --loglevel=error
+  fi
 fi
 
 needs_build=0

@@ -65,7 +65,12 @@ try {
   }
   if ($needsInstall) {
     Write-Host "Instalando dependencias..."
-    & npm install --no-audit --no-fund --loglevel=error
+    # `npm ci` instala exactamente lo que fija el lockfile; `npm install` podía actualizar versiones y modificarlo.
+    if (Test-Path -LiteralPath $lock) {
+      & npm ci --no-audit --no-fund --loglevel=error
+    } else {
+      & npm install --no-audit --no-fund --loglevel=error
+    }
     if ($LASTEXITCODE -ne 0) {
       throw "Falló la instalación de dependencias (código $LASTEXITCODE)."
     }
